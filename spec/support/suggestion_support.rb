@@ -2,13 +2,13 @@ require "avro_turf/messaging"
 require "fileutils"
 require "kafka"
 require "logger"
-require "securerandom"
 require "webmock"
-require "phobos"
-require_relative "kafka_stack"
+require "deployagram/phobos"
+require "deployagram/webmock"
 require_relative "../../lib/dont_forget/phobos_handler"
 
-# The Kafka stack and the Emailer stub for the Don't Forget tests, and the Phobos listener that runs on a thread.
+# The Kafka stack, the Emailer stub, and the Phobos listener for the Don't Forget tests. The stack starts once per
+# suite. The listener runs on a thread, and each example stops it before the example ends.
 module SuggestionSupport
   EMAILER_URL = "http://emailer:8080".freeze
   EMAILER_PATH = "/Emailer/email".freeze
@@ -22,8 +22,9 @@ module SuggestionSupport
     def start
       WebMock.enable!
       WebMock.disable_net_connect!(allow_localhost: true)
-      @stack = KafkaStack::Stack.start
-      @topic = "SuppliedSuggestionsTopic-#{SecureRandom.hex(4)}"
+      logger = Deployagram::RSpec.suite.environment.logger_client
+      @stack = Deployagram::Kafka::Stack.start_for(logger)
+      @topic = "ORG_ctm_01m1j08sx96792d2tysabvyadp__COLON__SuppliedSuggestionsTopic"
       @kafka = Kafka.new(seed_brokers: [@stack.bootstrap_servers], client_id: "suggestion-writer", logger: Logger.new(nil))
       @kafka.create_topic(@topic, num_partitions: 1, replication_factor: 1)
       ENV["EMAILER_BASE_URL"] = EMAILER_URL
@@ -33,6 +34,9 @@ module SuggestionSupport
       Phobos.configure("logger" => { "file" => File.join(LOG_DIR, "phobos.log"), "level" => "warn" },
                        "kafka" => { "client_id" => "dont-forget-phobos-tests", "seed_brokers" => [@stack.bootstrap_servers] },
                        "consumer" => {})
+      # The handler reports each record before it consumes it, through the Collector recorder prepended to the handler.
+      DontForget::PhobosHandler.prepend(Deployagram::Phobos.recorder(logger, consuming_app: "DontForget"))
+      Deployagram::WebMock.record(logger, caller: "DontForget", callees: { "emailer:8080" => "ORG_ctm_01m2zttafctbr81r36aem7z8qw:Emailer" })
     end
 
     def stop
